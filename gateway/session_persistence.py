@@ -314,13 +314,21 @@ class SessionPersistenceMixin:
     def _owner_key_for_session_id(self, session_id: Optional[str]) -> Optional[str]:
         """The routing key that owns *session_id*, or None. The published index is authoritative;
         ``_session_owner_hints`` covers the window where ownership is proven but routing not yet
-        published. Deliberately lock-free: several callers already hold ``_lock``."""
+        published. Deliberately lock-free: several callers already hold ``_lock``.
+
+        Two profile stores can hold the same id (a restore copies it): the route whose profile is
+        the active scope wins, so a turn reads and writes its own profile's store whatever order
+        the index lists the routes in. Unscoped work keeps the first route."""
         if not session_id:
             return None
         try:
-            for entry in list(self._entries.values()):
-                if entry.session_id == session_id:
-                    return entry.session_key
+            keys = [e.session_key for e in list(self._entries.values()) if e.session_id == session_id]
+            if len(keys) > 1:
+                from hermes_constants import get_hermes_home
+                active = Path(get_hermes_home())
+                keys.sort(key=lambda k: self._profile_home_for_key(k) != active)  # stable: ties keep index order
+            if keys:
+                return keys[0]
         except Exception:
             pass  # bare stores / foreign entry objects in suites
         return (getattr(self, "_session_owner_hints", None) or {}).get(session_id)
